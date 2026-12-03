@@ -1765,8 +1765,8 @@ let cfg = {
   lockHour:    10,
   oddsGistId:  '',
   spreadLean:  4,      // NCAAB |model − Vegas| spread edge for a Lean
-  spreadTake:  5,      // ...and for a Take
-  spreadMaxEdge: 8,    // above this the gap is more likely a ratings problem than an edge: no pick
+  spreadTake:  4.5,    // ...and for a Take (Dec 2026: 4.5-5 won as often as 5+ in last season's backtest)
+  spreadMaxEdge: 7,    // above this the gap is more likely a ratings problem than an edge: no pick (7-8 went 7-15 over two seasons)
   totalLean:   5,      // NCAAB total edge for a Lean
   totalTake:   8,      // ...and for a Take
   maxPickLine: 15,     // no spread pick when the line is this big or bigger (blowouts: model untested there)
