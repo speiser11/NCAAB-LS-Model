@@ -3478,6 +3478,7 @@ function parlayBookLinks(p) {
 
 function closeNCAABParlay() {
   document.getElementById('ncaab-parlay-overlay')?.classList.remove('open');
+  if (location.hash === '#parlay') history.replaceState(null, '', location.pathname + location.search);
 }
 
 // { take, lean, earlyTake } as {w,l,p} over every graded pick in the given logs.
@@ -4752,6 +4753,7 @@ async function refresh() {
     ]);
     currentIsoDate = isoDate;
     render(assembleGames());
+    if (location.hash === '#parlay' && ncaabParlay) showNCAABParlay();
     const updated = 'Updated ' + new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
     document.getElementById('menu-updated').textContent = updated;
     document.getElementById('sn-updated').textContent = updated;

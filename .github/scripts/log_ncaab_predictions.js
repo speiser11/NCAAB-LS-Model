@@ -195,7 +195,7 @@ async function notifyParlay(parlay) {
     const r = await fetch(`https://ntfy.sh/${encodeURIComponent(topic)}`, {
       method: 'POST', body,
       headers: { Title: `TrueLine: Parlay of the day (${parlay.legs.length} legs, ${fmt(parlay.odds)})`,
-                 Tags: 'slot_machine', Priority: 'default', Click: 'https://truelinels.net' },
+                 Tags: 'slot_machine', Priority: 'default', Click: 'https://truelinels.net/#parlay' },
     });
     console.log(`Parlay notification: HTTP ${r.status}`);
   } catch (e) {
