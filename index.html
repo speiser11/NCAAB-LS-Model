@@ -3046,19 +3046,26 @@ function tierAt(g, c, line) {
 // BettingPros (odds-books-{date}.json). Pre-game only.
 // [key, short, name, what the link does]
 const SLIP_BOOKS = [
-  ['dk', 'DK', 'DraftKings', 'slip'], ['fd', 'FD', 'FanDuel', 'slip'], ['fan', 'Fanatics', 'Fanatics', 'home'],
+  ['dk', 'DK', 'DraftKings', 'slip'], ['fd', 'FD', 'FanDuel', 'slip'], ['fan', 'Fanatics', 'Fanatics', 'slip'],
   ['hr', 'Hard Rock', 'Hard Rock', 'slip'], ['czr', 'Caesars', 'Caesars', 'slip'], ['mgm', 'BetMGM', 'BetMGM', 'slip'],
   ['b365', 'bet365', 'bet365', 'slip'], ['score', 'theScore', 'theScore Bet', 'game'], ['br', 'BetRivers', 'BetRivers', 'home'],
 ];
 const SLIP_BUTTONS = ['dk', 'fd'];   // shown as buttons; every book is in the "All books" list
-// Fanatics: its link opens a "download the app" web page on phones (tested Dec 5), so it's site-only.
+// Fanatics: BettingPros' link carries the bet-slip data on betfanatics.com, which the app doesn't
+// claim, so phones got a download-the-app page (tested Dec 5). The same data on Fanatics' own app
+// link, fanatics.onelink.me/5kut/ (claimed by the iOS and Android apps per their app-link files),
+// should open the app with the bet.
+const bookLink = (k, link) => {
+  if (k !== 'fan' || !link) return link;
+  try { const u = new URL(link); return `https://fanatics.onelink.me/5kut/${u.search}`; } catch (e) { return link; }
+};
 const LINK_DOES = { slip: 'opens the bet slip with this bet', game: 'opens the game page', home: 'opens the sportsbook site only, not this bet' };
 function betLinks(g, c) {
   if (!c.books || g.statusName !== 'STATUS_SCHEDULED') return '';
   // Better number for the bettor: more points on a spread, lower over, higher under; then better price
   const better = c.market === 'spread' ? (a, b) => b.point - a.point
                : c.over ? (a, b) => a.point - b.point : (a, b) => b.point - a.point;
-  const rows = SLIP_BOOKS.map(([k, short, name, does]) => ({ k, short, name, does, ...c.books[k] }))
+  const rows = SLIP_BOOKS.map(([k, short, name, does]) => ({ k, short, name, does, ...c.books[k], link: bookLink(k, c.books[k]?.link) }))
     .filter(r => r.link && r.point != null)
     .map(r => ({ ...r, tier: tierAt(g, c, r.point),
                  num: c.market === 'spread' ? fmtSpread(r.point.toFixed(1)) : `${c.over ? 'O' : 'U'} ${r.point}`,
@@ -3434,14 +3441,22 @@ function showNCAABParlay() {
 // "Open parlay in…": one link per book that loads every open leg, combining the
 // per-leg links BettingPros gives us. None of these multi-leg formats is documented
 // by the books, so they're marked beta; the per-leg buttons stay as the fallback.
-// Tested on a phone Dec 5: FanDuel loaded 5 of 6 legs (so the note asks to check);
-// DraftKings opened but said "pick can't be added" and Fanatics opened only a
-// download-the-app page, so both are left out. Caesars not yet confirmed.
+// Tested on a phone Dec 5: FanDuel and Caesars load the legs (FanDuel once dropped
+// one, so the note asks to check); DraftKings opened but said "pick can't be added",
+// so it's left out. Fanatics goes through its app link (bookLink); not yet confirmed.
 const PARLAY_BOOKS = [
   ['fd', 'FanDuel', links => {                          // addToBetslip?marketId[0]=…&selectionId[0]=…
     const u = links.map(l => new URL(l)), q = new URLSearchParams();
     u.forEach((x, i) => { q.append(`marketId[${i}]`, x.searchParams.get('marketId')); q.append(`selectionId[${i}]`, x.searchParams.get('selectionId')); });
     return u.every(x => x.searchParams.get('marketId') && x.searchParams.get('selectionId')) ? `${u[0].origin}${u[0].pathname}?${q}` : null;
+  }],
+  ['fan', 'Fanatics', links => {                        // app link, deep_link_sub1={"legs":[…]}
+    const u = links.map(l => new URL(l));
+    try {
+      const legs = u.flatMap(x => JSON.parse(x.searchParams.get('deep_link_sub1')).legs);
+      const out = new URL(u[0]); out.searchParams.set('deep_link_sub1', JSON.stringify({ legs }));
+      return bookLink('fan', out.toString());
+    } catch (e) { return null; }
   }],
   ['czr', 'Caesars', links => {                         // betslip?selectionIds=a,b,c
     const u = links.map(l => new URL(l)), ids = u.map(x => x.searchParams.get('selectionIds')).filter(Boolean);
