@@ -185,6 +185,38 @@ function buildParlay(entries, nowMs) {
            decimal: Math.round(decimal * 1000) / 1000, odds: toAmerican(decimal), result: null };
 }
 
+// ── Lotto parlay ───────────────────────────────────────────────
+// A long shot built beside the regular parlay, saved to ncaab-lotto-YYYY-MM-DD.json
+// and graded/recorded separately. Same eligibility (posted picks, games not yet
+// tipped, one leg per game), wider pool: spread takes, spread leans, total takes,
+// total leans, biggest gap first. Legs are added until the price reaches
+// LOTTO_TARGET (decimal 101 = +10000) with at least LOTTO_MIN legs, up to LOTTO_MAX.
+const LOTTO_MIN = 6, LOTTO_MAX = 10, LOTTO_TARGET = 101;
+function buildLotto(entries, nowMs) {
+  const rankOf = p => ({ 'spread:take': 0, 'spread:lean': 1, 'total:take': 2, 'total:lean': 3 })[`${p.market}:${p.tier}`];
+  const cands = [];
+  for (const e of entries) {
+    if (!e.commence || new Date(e.commence).getTime() <= nowMs) continue;
+    const ps = (e.picks || []).filter(p => p.posted_at && rankOf(p) != null).sort((a, b) => rankOf(a) - rankOf(b));
+    if (ps.length) cands.push({ rank: rankOf(ps[0]), e, p: ps[0] });
+  }
+  cands.sort((a, b) => a.rank - b.rank || b.p.edge - a.p.edge);
+  const chosen = [];
+  let dec = 1;
+  for (const c of cands) {
+    if (chosen.length >= LOTTO_MAX || (chosen.length >= LOTTO_MIN && dec >= LOTTO_TARGET)) break;
+    chosen.push(c); dec *= toDecimal(c.p.price ?? -110);
+  }
+  if (chosen.length < LOTTO_MIN) return null;
+  const legs = chosen.map(({ e, p }) => ({
+    game_id: e.game_id, game: e.game, commence: e.commence,
+    market: p.market, tier: p.tier, side: p.side, sideIsHome: p.sideIsHome ?? null,
+    line: p.line, price: p.price ?? -110, edge: p.edge, label: pickLabel(p),
+  }));
+  return { kind: 'lotto', built_at: new Date(nowMs).toISOString(), legs,
+           decimal: Math.round(dec * 1000) / 1000, odds: toAmerican(dec), result: null };
+}
+
 async function notifyParlay(parlay) {
   const topic = process.env.NTFY_TOPIC;
   if (!topic) return;
@@ -194,8 +226,9 @@ async function notifyParlay(parlay) {
   try {
     const r = await fetch(`https://ntfy.sh/${encodeURIComponent(topic)}`, {
       method: 'POST', body,
-      headers: { Title: `TrueLine: Parlay of the day (${parlay.legs.length} legs, ${fmt(parlay.odds)})`,
-                 Tags: 'slot_machine', Priority: 'default', Click: 'https://truelinels.net/#parlay' },
+      headers: { Title: `TrueLine: ${parlay.kind === 'lotto' ? 'Lotto parlay' : 'Parlay of the day'} (${parlay.legs.length} legs, ${fmt(parlay.odds)})`,
+                 Tags: parlay.kind === 'lotto' ? 'tickets' : 'slot_machine', Priority: 'default',
+                 Click: `https://truelinels.net/#${parlay.kind === 'lotto' ? 'lotto' : 'parlay'}` },
     });
     console.log(`Parlay notification: HTTP ${r.status}`);
   } catch (e) {
@@ -288,21 +321,23 @@ async function main() {
 // a parlay problem must never fail the pick log.
 async function parlayStep(isoDate, entries, now, open) {
   if (!open) return;
-  const file = `ncaab-parlay-${isoDate}.json`;
-  try {
-    if (await gistFetch(file)) return;                       // already built: locked
-    const parlay = buildParlay(entries, now);
-    if (!parlay) { console.log(`Parlay: fewer than ${PARLAY_MIN} eligible picks so far.`); return; }
-    console.log(`Parlay: ${parlay.legs.length} legs, ${parlay.odds > 0 ? '+' : ''}${parlay.odds} — ` +
-                parlay.legs.map(l => l.label).join(' / '));
-    console.log(`Gist PATCH ${file}: ${await gistPatch(file, parlay)}`);
-    await notifyParlay(parlay);
-  } catch (e) {
-    console.log(`Parlay step failed (picks are saved regardless): ${e.message}`);
+  for (const [file, build, min] of [[`ncaab-parlay-${isoDate}.json`, buildParlay, PARLAY_MIN],
+                                     [`ncaab-lotto-${isoDate}.json`, buildLotto, LOTTO_MIN]]) {
+    try {
+      if (await gistFetch(file)) continue;                     // already built: locked
+      const parlay = build(entries, now);
+      if (!parlay) { console.log(`${file}: fewer than ${min} eligible picks so far.`); continue; }
+      console.log(`${file}: ${parlay.legs.length} legs, ${parlay.odds > 0 ? '+' : ''}${parlay.odds} — ` +
+                  parlay.legs.map(l => l.label).join(' / '));
+      console.log(`Gist PATCH ${file}: ${await gistPatch(file, parlay)}`);
+      await notifyParlay(parlay);
+    } catch (e) {
+      console.log(`${file} step failed (picks are saved regardless): ${e.message}`);
+    }
   }
 }
 
-module.exports = { picksFor, postPicks, buildParlay };
+module.exports = { picksFor, postPicks, buildParlay, buildLotto };
 
 if (require.main === module) {
   main().catch(e => { console.error(`ERROR: ${e.message}`); process.exit(1); });

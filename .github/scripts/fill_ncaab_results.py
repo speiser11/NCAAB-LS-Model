@@ -6,7 +6,7 @@ that was logged with it: outcome = 'win' | 'loss' | 'push'.
 
 Games are matched by ESPN event id, so there is no team-name matching here.
 
-Also grades that day's parlay (ncaab-parlay-YYYY-MM-DD.json) once all its legs are in.
+Also grades that day's parlay and lotto parlay (ncaab-parlay-/ncaab-lotto-YYYY-MM-DD.json) once all their legs are in.
 
 Set BACKFILL_DAYS=N to also process the N-1 days before DATE, so a gap in
 results heals itself on the next run.
@@ -90,10 +90,13 @@ def decimal_odds(price):
     return 1 + 100 / abs(price) if price < 0 else 1 + price / 100
 
 def grade_parlay(date_str, log):
-    """Grades ncaab-parlay-{date}.json (built by log_ncaab_predictions.js) once every
-    leg's pick in the log is graded: any loss loses it, pushed legs drop out, all
-    pushes is a push. Returns True on a clean pass."""
-    filename = f'ncaab-parlay-{date_str}.json'
+    """Grades the day's parlay and lotto parlay, each in its own file."""
+    return all([grade_parlay_file(f'{kind}-{date_str}.json', date_str, log) for kind in ('ncaab-parlay', 'ncaab-lotto')])
+
+def grade_parlay_file(filename, date_str, log):
+    """Grades one parlay file (built by log_ncaab_predictions.js) once every leg's
+    pick in the log is graded: any loss loses it, pushed legs drop out, all pushes
+    is a push. Returns True on a clean pass."""
     parlay = gist_fetch(filename)
     if not parlay or parlay.get('result'):
         return True
@@ -118,7 +121,7 @@ def grade_parlay(date_str, log):
         result = {'outcome': 'win', 'decimal': round(dec, 3)}
     parlay['result'] = result
     try:
-        print(f"Parlay {date_str}: {result['outcome']} ({', '.join(outs)}) — Gist PATCH "
+        print(f"{filename}: {result['outcome']} ({', '.join(outs)}) — Gist PATCH "
               f"{gist_api.patch(gist_id, gist_pat, filename, json.dumps(parlay, indent=2), 'fill-ncaab-results')}")
     except Exception as e:
         print(f'ERROR: Gist PATCH failed for {filename}: {e}', file=sys.stderr)
