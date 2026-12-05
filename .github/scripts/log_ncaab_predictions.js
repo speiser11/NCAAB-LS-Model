@@ -150,6 +150,59 @@ async function notify(changes) {
   }
 }
 
+// ── Parlay of the day ─────────────────────────────────────────
+// Built once, from POSTED picks on games that haven't tipped, the first run (from
+// POST_HOUR) with at least PARLAY_MIN eligible legs; then locked like the picks and
+// saved to ncaab-parlay-YYYY-MM-DD.json. One leg per game, ordered by where the
+// model has had its edge: spread takes, then spread leans (both ~57% after the first
+// month in the 2025-26 backtest), and total takes (~50%) only to reach PARLAY_MIN.
+// fill_ncaab_results.py grades it once every leg is final.
+const PARLAY_MIN = 4, PARLAY_MAX = 6;
+const toDecimal = odds => (odds ?? -110) < 0 ? 1 + 100 / Math.abs(odds ?? -110) : 1 + odds / 100;
+const toAmerican = dec => dec >= 2 ? Math.round((dec - 1) * 100) : Math.round(-100 / (dec - 1));
+function buildParlay(entries, nowMs) {
+  const cands = [];
+  for (const e of entries) {
+    if (!e.commence || new Date(e.commence).getTime() <= nowMs) continue;
+    const ps = (e.picks || []).filter(p => p.posted_at);
+    const pick = ps.find(p => p.market === 'spread' && p.tier === 'take') || ps.find(p => p.market === 'spread')
+              || ps.find(p => p.market === 'total' && p.tier === 'take');
+    if (!pick) continue;
+    cands.push({ rank: pick.market === 'spread' ? (pick.tier === 'take' ? 0 : 1) : 2, e, p: pick });
+  }
+  cands.sort((a, b) => a.rank - b.rank || b.p.edge - a.p.edge);
+  const spreads = cands.filter(c => c.rank < 2).slice(0, PARLAY_MAX);
+  const chosen = spreads.length >= PARLAY_MIN ? spreads
+               : [...spreads, ...cands.filter(c => c.rank === 2)].slice(0, PARLAY_MIN);
+  if (chosen.length < PARLAY_MIN) return null;
+  const legs = chosen.map(({ e, p }) => ({
+    game_id: e.game_id, game: e.game, commence: e.commence,
+    market: p.market, tier: p.tier, side: p.side, sideIsHome: p.sideIsHome ?? null,
+    line: p.line, price: p.price ?? -110, edge: p.edge, label: pickLabel(p),
+  }));
+  const decimal = legs.reduce((d, l) => d * toDecimal(l.price), 1);
+  return { built_at: new Date(nowMs).toISOString(), legs,
+           decimal: Math.round(decimal * 1000) / 1000, odds: toAmerican(decimal), result: null };
+}
+
+async function notifyParlay(parlay) {
+  const topic = process.env.NTFY_TOPIC;
+  if (!topic) return;
+  const fmt = n => (n > 0 ? '+' : '') + n;
+  const body = parlay.legs.map(l => `${l.label} (${fmt(l.price)}) | ${l.game}, ${etTime(l.commence)} ET`).join('\n') +
+    `\n$10 pays $${(10 * parlay.decimal).toFixed(2)}`;
+  try {
+    const r = await fetch(`https://ntfy.sh/${encodeURIComponent(topic)}`, {
+      method: 'POST', body,
+      headers: { Title: `TrueLine: Parlay of the day (${parlay.legs.length} legs, ${fmt(parlay.odds)})`,
+                 Tags: 'slot_machine', Priority: 'default', Click: 'https://truelinels.net' },
+    });
+    console.log(`Parlay notification: HTTP ${r.status}`);
+  } catch (e) {
+    console.log(`Parlay notification failed: ${e.message}`);
+  }
+}
+
 async function main() {
   const isoDate = process.env.DATE || easternToday();
   const espnDate = isoDate.replace(/-/g, '');
@@ -216,7 +269,10 @@ async function main() {
   }
 
   console.log(`Updated ${written}, already tipped ${frozen}, unrated (non-D1 opponent) ${unrated}.`);
-  if (!written) return;
+  if (!written) {
+    await parlayStep(isoDate, [...byId.values()], now, open);
+    return;
+  }
 
   const out = [...byId.values()].sort((a, b) => a.commence.localeCompare(b.commence));
   const nPicks = out.reduce((s, e) => s + e.picks.length, 0);
@@ -225,9 +281,28 @@ async function main() {
   if (!open) console.log(`Before ${POST_HOUR}am ET: games updated, no picks posted.`);
   console.log(`New/upgraded picks this run: ${changes.length} (${changes.filter(c => c.pick.tier === 'take').length} takes alerted)`);
   await notify(changes);
+  await parlayStep(isoDate, out, now, open);
 }
 
-module.exports = { picksFor, postPicks };
+// Builds and saves the day's parlay if it doesn't exist yet. Its own try/catch:
+// a parlay problem must never fail the pick log.
+async function parlayStep(isoDate, entries, now, open) {
+  if (!open) return;
+  const file = `ncaab-parlay-${isoDate}.json`;
+  try {
+    if (await gistFetch(file)) return;                       // already built: locked
+    const parlay = buildParlay(entries, now);
+    if (!parlay) { console.log(`Parlay: fewer than ${PARLAY_MIN} eligible picks so far.`); return; }
+    console.log(`Parlay: ${parlay.legs.length} legs, ${parlay.odds > 0 ? '+' : ''}${parlay.odds} — ` +
+                parlay.legs.map(l => l.label).join(' / '));
+    console.log(`Gist PATCH ${file}: ${await gistPatch(file, parlay)}`);
+    await notifyParlay(parlay);
+  } catch (e) {
+    console.log(`Parlay step failed (picks are saved regardless): ${e.message}`);
+  }
+}
+
+module.exports = { picksFor, postPicks, buildParlay };
 
 if (require.main === module) {
   main().catch(e => { console.error(`ERROR: ${e.message}`); process.exit(1); });

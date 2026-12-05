@@ -6,6 +6,8 @@ that was logged with it: outcome = 'win' | 'loss' | 'push'.
 
 Games are matched by ESPN event id, so there is no team-name matching here.
 
+Also grades that day's parlay (ncaab-parlay-YYYY-MM-DD.json) once all its legs are in.
+
 Set BACKFILL_DAYS=N to also process the N-1 days before DATE, so a gap in
 results heals itself on the next run.
 """
@@ -83,6 +85,46 @@ def closing_value(pick, entry):
         return None, None
     return c, round((c - pick['line']) if pick['side'] == 'over' else (pick['line'] - c), 1)
 
+def decimal_odds(price):
+    price = price if price is not None else -110
+    return 1 + 100 / abs(price) if price < 0 else 1 + price / 100
+
+def grade_parlay(date_str, log):
+    """Grades ncaab-parlay-{date}.json (built by log_ncaab_predictions.js) once every
+    leg's pick in the log is graded: any loss loses it, pushed legs drop out, all
+    pushes is a push. Returns True on a clean pass."""
+    filename = f'ncaab-parlay-{date_str}.json'
+    parlay = gist_fetch(filename)
+    if not parlay or parlay.get('result'):
+        return True
+    picks = {(e['game_id'], p['market']): p for e in log for p in e['picks']}
+    outs = []
+    for leg in parlay['legs']:
+        p = picks.get((leg['game_id'], leg['market']))
+        if not p or not p.get('outcome'):
+            # a postponed/cancelled game never gets a result; count it as a push after 2 days
+            if (datetime.now(timezone.utc) - datetime.fromisoformat(leg['commence'].replace('Z', '+00:00'))).days >= 2:
+                outs.append('push'); leg['outcome'] = 'push'; continue
+            return True                                   # still waiting on this leg
+        outs.append(p['outcome']); leg['outcome'] = p['outcome']
+    live = [l for l in parlay['legs'] if l['outcome'] == 'win']
+    if 'loss' in outs:
+        result = {'outcome': 'loss', 'decimal': 0}
+    elif not live:
+        result = {'outcome': 'push', 'decimal': 1}
+    else:
+        dec = 1
+        for l in live: dec *= decimal_odds(l['price'])
+        result = {'outcome': 'win', 'decimal': round(dec, 3)}
+    parlay['result'] = result
+    try:
+        print(f"Parlay {date_str}: {result['outcome']} ({', '.join(outs)}) — Gist PATCH "
+              f"{gist_api.patch(gist_id, gist_pat, filename, json.dumps(parlay, indent=2), 'fill-ncaab-results')}")
+    except Exception as e:
+        print(f'ERROR: Gist PATCH failed for {filename}: {e}', file=sys.stderr)
+        return False
+    return True
+
 def fill_date(date_str):
     """Returns True on a clean pass."""
     filename = f'ncaab-log-{date_str}.json'
@@ -92,7 +134,7 @@ def fill_date(date_str):
         return True
     if all(e.get('result') is not None for e in log):
         print(f'{date_str}: all games already have results.')
-        return True
+        return grade_parlay(date_str, log)
 
     finals = fetch_finals(date_str)
     if finals is None:
@@ -113,14 +155,14 @@ def fill_date(date_str):
 
     if not updated:
         print(f'{date_str}: no newly finished games.')
-        return True
+        return grade_parlay(date_str, log)
     try:
         print(f'Patching {filename} ({updated} results)… '
               f'status {gist_api.patch(gist_id, gist_pat, filename, json.dumps(log, indent=2), "fill-ncaab-results")}')
     except Exception as e:
         print(f'ERROR: Gist PATCH failed for {filename}: {e}', file=sys.stderr)
         return False
-    return True
+    return grade_parlay(date_str, log)
 
 
 base  = datetime.strptime(date_str, '%Y-%m-%d')

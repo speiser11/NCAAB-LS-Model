@@ -1168,6 +1168,10 @@ input[type=date] {
 .bet-btn.none{color:var(--muted);border-style:dashed;}
 .bet-btn:hover{background:var(--surface2);}
 .ncaab-pick-row .bet-links{margin-top:.3rem;}
+.parlay-sum{padding:.8rem 1rem;border-bottom:1px solid var(--border);background:var(--surface2);font-size:.9rem;}
+.parlay-sum .np-pill{margin-left:.4rem;}
+.parlay-sub{font-size:.75rem;color:var(--muted);margin-top:.15rem;}
+.picks-hd-btns{display:flex;gap:.4rem;flex-wrap:wrap;}
 .bet-more{display:contents;}
 .bet-more>summary{list-style:none;cursor:pointer;font-size:.72rem;font-weight:600;color:var(--blue);padding:.18rem .3rem;white-space:nowrap;}
 .bet-more>summary::-webkit-details-marker{display:none;}
@@ -1583,6 +1587,17 @@ input[type=date] {
       <button class="mlb-picks-modal-close" onclick="closeMLBNukeModal()">✕</button>
     </div>
     <div id="mlb-nuke-modal-body"></div>
+  </div>
+</div>
+
+<!-- NCAAB Parlay of the Day Modal -->
+<div class="mlb-picks-overlay" id="ncaab-parlay-overlay" onclick="if(event.target===this)closeNCAABParlay()">
+  <div class="mlb-picks-modal" role="dialog" aria-modal="true" aria-labelledby="ncaab-parlay-title">
+    <div class="mlb-picks-modal-hd">
+      <span class="mlb-picks-modal-title" id="ncaab-parlay-title">🎰 Parlay of the Day</span>
+      <button class="mlb-picks-modal-close" onclick="closeNCAABParlay()" aria-label="Close">✕</button>
+    </div>
+    <div id="ncaab-parlay-body"></div>
   </div>
 </div>
 
@@ -3302,7 +3317,7 @@ function renderTopPicks(games) {
   const short = (key, full) => displayName(key, full);
   bar.style.display = '';
   bar.innerHTML = `
-    <div class="picks-header"><span class="top-picks-title" id="picks-title">Top plays</span><button class="picks-view-all" onclick="showNCAABPicks()">View all ›</button></div>
+    <div class="picks-header"><span class="top-picks-title" id="picks-title">Top plays</span><span class="picks-hd-btns">${ncaabParlay ? `<button class="picks-view-all" onclick="showNCAABParlay()">🎰 Parlay ${ncaabParlay.odds > 0 ? '+' : ''}${ncaabParlay.odds}</button>` : ''}<button class="picks-view-all" onclick="showNCAABPicks()">View all ›</button></span></div>
     <div class="picks-row">${picks.map(({ g, c }) => `
       <button class="pick-card ${c.tier}" onclick="scrollToGame('${g.id}')">
         <div class="pick-top"><span class="gc-pill ${c.tier}">${c.tier}</span><span class="pick-edge">${c.edge.toFixed(1)}</span></div>
@@ -3341,7 +3356,79 @@ async function fetchNCAABLog(isoDate, todayIso) {
 async function loadSavedPicks(isoDate) {
   const n = new Date();
   const todayIso = `${n.getFullYear()}-${String(n.getMonth()+1).padStart(2,'0')}-${String(n.getDate()).padStart(2,'0')}`;
-  savedPicks = Object.fromEntries((await fetchNCAABLog(isoDate, todayIso)).map(e => [e.game_id, e]));
+  const [log, parlay] = await Promise.all([fetchNCAABLog(isoDate, todayIso), fetchParlay(isoDate)]);
+  savedPicks = Object.fromEntries(log.map(e => [e.game_id, e]));
+  ncaabParlay = parlay;
+}
+
+// ── Parlay of the day ─────────────────────────────────────
+// Built and locked by the workflow (log_ncaab_predictions.js) from posted picks:
+// spread takes, then spread leans, total takes only to reach 4; up to 6 legs, one
+// per game. Graded by fill_ncaab_results.py. ncaab-parlay-YYYY-MM-DD.json.
+let ncaabParlay = null;
+const _parlayCache = {};
+async function fetchParlay(isoDate) {
+  if (_parlayCache[isoDate] !== undefined) return _parlayCache[isoDate];
+  let p = null;
+  try {
+    const r = await fetch(`https://gist.githubusercontent.com/loganthein/${cfg.oddsGistId}/raw/ncaab-parlay-${isoDate}.json`,
+                          { cache: 'no-store', signal: AbortSignal.timeout(6000) });
+    if (r.ok) p = await r.json();
+  } catch(e) { /* no parlay that day */ }
+  if (p?.result) _parlayCache[isoDate] = p;   // graded parlays don't change
+  return p;
+}
+
+// Season record: every day's parlay since cfg.recordStart (loaded when the modal opens)
+async function parlayRecord() {
+  const pad = n => String(n).padStart(2, '0'), iso = d => `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`;
+  const days = [];
+  for (let d = new Date((cfg.recordStart || '2026-11-01') + 'T12:00'); d <= new Date(); d.setDate(d.getDate() + 1)) days.push(iso(d));
+  const ps = (await Promise.all(days.map(fetchParlay))).filter(p => p?.result);
+  const n = o => ps.filter(p => p.result.outcome === o).length;
+  const units = ps.reduce((u, p) => u + (p.result.outcome === 'win' ? p.result.decimal - 1 : p.result.outcome === 'loss' ? -1 : 0), 0);
+  return { w: n('win'), l: n('loss'), p: n('push'), units };
+}
+
+function showNCAABParlay() {
+  const p = ncaabParlay, body = document.getElementById('ncaab-parlay-body');
+  if (!p || !body) return;
+  const fmt = n => (n > 0 ? '+' : '') + n;
+  const time = iso => new Date(iso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  const rows = p.legs.map(leg => {
+    const g = (_ncaabGames || []).find(x => x.id === leg.game_id);
+    const c = g ? gameCalls(g).find(x => x.market === leg.market) : null;
+    const out = leg.outcome || savedPicks[leg.game_id]?.picks?.find(x => x.market === leg.market)?.outcome || null;
+    const live = g && (g.statusName === 'STATUS_IN_PROGRESS' || g.statusName === 'STATUS_HALFTIME');
+    const state = out ? { win: 'Won', loss: 'Lost', push: 'Push' }[out] : live ? `Live · ${g.awayScore}-${g.homeScore}` : `Tips ${time(leg.commence)}`;
+    const icon = out === 'win' ? '✅' : out === 'loss' ? '❌' : out === 'push' ? '➖' : live ? '🔴' : leg.market === 'spread' ? '🏀' : '📊';
+    return `<div class="mlb-pick-row ncaab-pick-row" onclick="closeNCAABParlay();scrollToGame('${leg.game_id}')">
+      <span class="mlb-pick-row-icon">${icon}</span>
+      <div class="mlb-pick-row-body">
+        <div class="mlb-pick-row-matchup">${esc(leg.game)} · ${leg.market === 'spread' ? 'Spread' : 'Total'} ${leg.tier}</div>
+        <div class="mlb-pick-row-action ${out === 'win' ? 'hit' : out === 'loss' ? 'miss' : leg.tier}">${esc(leg.label)} <span style="font-weight:500">(${fmt(leg.price)})</span></div>
+        <div class="mlb-pick-row-why">${esc(state)}</div>
+        ${g && c ? betLinks(g, c) : ''}
+      </div>
+      <span class="mlb-pick-row-edge">edge ${leg.edge.toFixed(1)}</span>
+    </div>`;
+  }).join('');
+  const r = p.result;
+  const res = r ? `<span class="np-pill ${r.outcome}">${{ win: 'Won', loss: 'Lost', push: 'Push' }[r.outcome]}${r.outcome === 'win' ? ` · $10 → $${(10 * r.decimal).toFixed(2)}` : ''}</span>` : '';
+  body.innerHTML = `<div class="parlay-sum">
+      <div><b>${p.legs.length} legs · ${fmt(p.odds)}</b> ${res}</div>
+      <div class="parlay-sub">$10 pays $${(10 * p.decimal).toFixed(2)} · locked at ${time(p.built_at)} with each leg's posted odds</div>
+      <div class="parlay-sub" id="parlay-record">Season record: loading…</div>
+    </div>${rows}
+    <div class="mlb-legend-note">Built from the day's posted picks: spread takes first, then spread leans, total takes only to reach 4 legs. One leg per game, up to 6. A pushed leg drops out; any loss loses the parlay. Parlays multiply the edge and the variance: five legs that each win 57% of the time all win about 6% of the time.</div>`;
+  document.getElementById('ncaab-parlay-overlay').classList.add('open');
+  parlayRecord().then(({ w, l, p: pu, units }) => {
+    const el = document.getElementById('parlay-record');
+    if (el) el.textContent = w + l + pu ? `Season record: ${w}–${l}${pu ? `–${pu}` : ''} · ${units >= 0 ? '+' : '−'}${Math.abs(units).toFixed(1)} units (1 unit a parlay)` : 'Season record: first parlay pending';
+  }).catch(() => {});
+}
+function closeNCAABParlay() {
+  document.getElementById('ncaab-parlay-overlay')?.classList.remove('open');
 }
 
 // { take, lean, earlyTake } as {w,l,p} over every graded pick in the given logs.
@@ -4652,7 +4739,7 @@ function onDateChange() {
   document.getElementById('date-pick').value     = _todayVal;
   document.getElementById('mlb-date-pick').value = _todayVal;
   document.addEventListener('keydown', e => {
-    if (e.key === 'Escape') { closeTeamModal(); closeGameModal(); closeMenu(); closeHow(); closeNCAABPicks(); }
+    if (e.key === 'Escape') { closeTeamModal(); closeGameModal(); closeMenu(); closeHow(); closeNCAABPicks(); closeNCAABParlay(); }
   });
   TeamResolver.init(); // fire-and-forget — resolver used opportunistically for display names
   refresh();
