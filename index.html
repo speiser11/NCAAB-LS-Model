@@ -1172,6 +1172,8 @@ input[type=date] {
 .parlay-sum .np-pill{margin-left:.4rem;}
 .parlay-sub{font-size:.75rem;color:var(--muted);margin-top:.15rem;}
 .picks-hd-btns{display:flex;gap:.4rem;flex-wrap:wrap;}
+.parlay-open{display:flex;flex-wrap:wrap;align-items:center;gap:.35rem;margin-top:.55rem;}
+.parlay-beta{flex-basis:100%;font-size:.68rem;color:var(--muted);}
 .bet-more{display:contents;}
 .bet-more>summary{list-style:none;cursor:pointer;font-size:.72rem;font-weight:600;color:var(--blue);padding:.18rem .3rem;white-space:nowrap;}
 .bet-more>summary::-webkit-details-marker{display:none;}
@@ -3419,6 +3421,7 @@ function showNCAABParlay() {
       <div><b>${p.legs.length} legs · ${fmt(p.odds)}</b> ${res}</div>
       <div class="parlay-sub">$10 pays $${(10 * p.decimal).toFixed(2)} · locked at ${time(p.built_at)} with each leg's posted odds</div>
       <div class="parlay-sub" id="parlay-record">Season record: loading…</div>
+      ${parlayBookLinks(p)}
     </div>${rows}
     <div class="mlb-legend-note">Built from the day's posted picks: spread takes first, then spread leans, total takes only to reach 4 legs. One leg per game, up to 6. A pushed leg drops out; any loss loses the parlay. Parlays multiply the edge and the variance: five legs that each win 57% of the time all win about 6% of the time.</div>`;
   document.getElementById('ncaab-parlay-overlay').classList.add('open');
@@ -3427,6 +3430,52 @@ function showNCAABParlay() {
     if (el) el.textContent = w + l + pu ? `Season record: ${w}–${l}${pu ? `–${pu}` : ''} · ${units >= 0 ? '+' : '−'}${Math.abs(units).toFixed(1)} units (1 unit a parlay)` : 'Season record: first parlay pending';
   }).catch(() => {});
 }
+// "Open parlay in…": one link per book that loads every open leg, combining the
+// per-leg links BettingPros gives us. None of these multi-leg formats is documented
+// by the books, so they're marked beta; the per-leg buttons stay as the fallback.
+const PARLAY_BOOKS = [
+  ['dk', 'DraftKings', links => {                       // event/{id}?outcomes=A+B+C
+    const u = links.map(l => new URL(l));
+    const outs = u.map(x => x.searchParams.get('outcomes')).filter(Boolean);
+    return outs.length === links.length ? `${u[0].origin}${u[0].pathname}?outcomes=${outs.join('+')}` : null;
+  }],
+  ['fd', 'FanDuel', links => {                          // addToBetslip?marketId[0]=…&selectionId[0]=…
+    const u = links.map(l => new URL(l)), q = new URLSearchParams();
+    u.forEach((x, i) => { q.append(`marketId[${i}]`, x.searchParams.get('marketId')); q.append(`selectionId[${i}]`, x.searchParams.get('selectionId')); });
+    return u.every(x => x.searchParams.get('marketId') && x.searchParams.get('selectionId')) ? `${u[0].origin}${u[0].pathname}?${q}` : null;
+  }],
+  ['fan', 'Fanatics', links => {                        // deep_link_sub1={"legs":[…]}
+    const u = links.map(l => new URL(l));
+    try {
+      const legs = u.flatMap(x => JSON.parse(x.searchParams.get('deep_link_sub1')).legs);
+      const out = new URL(u[0]); out.searchParams.set('deep_link_sub1', JSON.stringify({ legs }));
+      return out.toString();
+    } catch (e) { return null; }
+  }],
+  ['czr', 'Caesars', links => {                         // betslip?selectionIds=a,b,c
+    const u = links.map(l => new URL(l)), ids = u.map(x => x.searchParams.get('selectionIds')).filter(Boolean);
+    return ids.length === links.length ? `${u[0].origin}${u[0].pathname}?selectionIds=${ids.join(',')}` : null;
+  }],
+];
+function parlayBookLinks(p) {
+  const open = p.legs.map(leg => {
+    const g = (_ncaabGames || []).find(x => x.id === leg.game_id);
+    if (!g || g.statusName !== 'STATUS_SCHEDULED') return null;
+    return gameCalls(g).find(x => x.market === leg.market) || null;
+  }).filter(Boolean);
+  if (open.length < 2) return '';
+  const btns = PARLAY_BOOKS.map(([k, name, build]) => {
+    const links = open.map(c => c.books?.[k]?.link).filter(Boolean);
+    if (links.length !== open.length) return '';
+    let url = null;
+    try { url = build(links); } catch (e) { url = null; }
+    return url ? `<a class="bet-btn take" href="${esc(url)}" target="_blank" rel="noopener" title="Opens ${name} with all ${open.length} open legs on the slip (beta)">${name}</a>` : '';
+  }).filter(Boolean);
+  if (!btns.length) return '';
+  const note = open.length < p.legs.length ? ` (${open.length} of ${p.legs.length} legs haven't tipped)` : '';
+  return `<div class="parlay-open"><span class="bet-links-lbl">Open parlay in${note}:</span>${btns.join('')}<span class="parlay-beta">beta: if a book loads only some legs, add the rest with each leg's buttons below</span></div>`;
+}
+
 function closeNCAABParlay() {
   document.getElementById('ncaab-parlay-overlay')?.classList.remove('open');
 }
