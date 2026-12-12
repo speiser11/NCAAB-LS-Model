@@ -19,5 +19,12 @@
   "cfbSigma": 16,
   "cfbTakeEdge": 6,
   "cfbLeanEdge": 3.5,
-  "cfbMaxEdge": 10
+  "cfbMaxEdge": 10,
+  "recordExclude": [
+    {
+      "from": "2026-11-26",
+      "to": "2026-12-12",
+      "why": "Torvik ratings were frozen at Nov 25 (fetch blocked), so picks ran on stale ratings"
+    }
+  ]
 }

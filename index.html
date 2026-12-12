@@ -1789,6 +1789,7 @@ let cfg = {
   maxPickLine: 15,     // no spread pick when the line is this big or bigger (blowouts: model untested there)
   earlyGames:  8,      // picks where either team has played fewer are "early season" in the record
   recordStart: '',     // YYYY-MM-DD: the record ignores pick logs before this date
+  recordExclude: [],   // [{from, to, why}]: date ranges left out of every record (picks still show on their day)
   cfbScale:    1.05,   // FPI-to-market scale, fitted on the 2026 week-1 board
   cfbHfa:      3.5,    // home-field points, fitted alongside the scale
   cfbSigma:    16,     // SD of CFB game margin, for turning a spread into a win %
@@ -1983,6 +1984,7 @@ async function loadModelConfig() {
     cfg.spreadMaxEdge = c.spreadMaxEdge ?? cfg.spreadMaxEdge;
     cfg.earlyGames  = c.earlyGames  ?? cfg.earlyGames;
     cfg.recordStart = c.recordStart ?? cfg.recordStart;
+    cfg.recordExclude = Array.isArray(c.recordExclude) ? c.recordExclude : cfg.recordExclude;
     cfg.cfbScale    = c.cfbScale    ?? cfg.cfbScale;
     cfg.cfbHfa      = c.cfbHfa      ?? cfg.cfbHfa;
     cfg.cfbSigma    = c.cfbSigma    ?? cfg.cfbSigma;
@@ -3400,11 +3402,18 @@ async function fetchParlay(isoDate, kind = 'parlay') {
 }
 
 // Season record: every day's parlay since cfg.recordStart (loaded when the modal opens)
+// Days in cfg.recordExclude count toward no record (pick, CLV or parlay); "Nov 26–Dec 12" for notes.
+const recordExcluded = iso => (cfg.recordExclude || []).some(r => iso >= r.from && iso <= r.to);
+function excludedNote() {
+  const f = d => new Date(d + 'T12:00').toLocaleDateString([], { month: 'short', day: 'numeric' });
+  return (cfg.recordExclude || []).map(r => `${f(r.from)}–${f(r.to)}`).join(', ');
+}
+
 async function parlayRecord(kind = 'parlay') {
   const pad = n => String(n).padStart(2, '0'), iso = d => `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`;
   const days = [];
   for (let d = new Date((cfg.recordStart || '2026-11-01') + 'T12:00'); d <= new Date(); d.setDate(d.getDate() + 1)) days.push(iso(d));
-  const ps = (await Promise.all(days.map(d => fetchParlay(d, kind)))).filter(p => p?.result);
+  const ps = (await Promise.all(days.filter(d => !recordExcluded(d)).map(d => fetchParlay(d, kind)))).filter(p => p?.result);
   const n = o => ps.filter(p => p.result.outcome === o).length;
   const units = ps.reduce((u, p) => u + (p.result.outcome === 'win' ? p.result.decimal - 1 : p.result.outcome === 'loss' ? -1 : 0), 0);
   return { w: n('win'), l: n('loss'), p: n('push'), units };
@@ -3548,16 +3557,19 @@ async function loadAccuracyStats() {
   const pad = n => String(n).padStart(2, '0');
   const iso = d => `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`;
   const dom = new Date().getDate();  // the calendar month needs up to 31 days of logs
-  const days = [...Array(Math.max(30, dom))].map((_, i) => { const d = new Date(); d.setDate(d.getDate() - i); return iso(d); });
+  // Season: every day since cfg.recordStart (bounded at 200 days)
+  const sinceStart = cfg.recordStart ? Math.min(200, Math.floor((Date.now() - new Date(cfg.recordStart + 'T00:00').getTime()) / 864e5) + 1) : 0;
+  const days = [...Array(Math.max(30, dom, sinceStart))].map((_, i) => { const d = new Date(); d.setDate(d.getDate() - i); return iso(d); });
   try {
     // Days before cfg.recordStart count as empty (e.g. opening-day games before the record began)
-    const logs = await Promise.all(days.map(d => cfg.recordStart && d < cfg.recordStart ? [] : fetchNCAABLog(d, days[0])));
+    const logs = await Promise.all(days.map(d => (cfg.recordStart && d < cfg.recordStart) || recordExcluded(d) ? [] : fetchNCAABLog(d, days[0])));
     _accCache = {
       td: tallyPicks(logs.slice(0, 1)),
       yd: tallyPicks(logs.slice(1, 2)),
       wk: tallyPicks(logs.slice(0, 7)),
       mo: tallyPicks(logs.slice(0, dom)),   // calendar month: the 1st through today
       l30: tallyPicks(logs.slice(0, 30)),
+      season: tallyPicks(logs),             // since cfg.recordStart, minus cfg.recordExclude
       daily: logs.slice(0, 30).map(l => tallyPicks([l]).take).reverse(),  // oldest first
     };
     _accCacheTs = now;
@@ -3571,14 +3583,14 @@ async function loadAccuracyStats() {
 }
 
 // Which period the last record tile shows: calendar month or rolling 30 days
-let _recPeriod = localStorage.getItem('ncaab_rec_period') === 'l30' ? 'l30' : 'mo';
+let _recPeriod = (() => { try { const v = localStorage.getItem('ncaab_rec_period'); return ['l30', 'season'].includes(v) ? v : 'mo'; } catch (e) { return 'mo'; } })();
 function setRecPeriod(p) {
   _recPeriod = p;
   localStorage.setItem('ncaab_rec_period', p);
   if (_accCache) renderAccuracyBadges(_accCache);
 }
 
-function renderAccuracyBadges({ td, yd, wk, mo, l30, daily }) {
+function renderAccuracyBadges({ td, yd, wk, mo, l30, season, daily }) {
   const el = document.getElementById('rb-stats');
   if (!el) return;
   const rec = ({ w, l, p }) => `${w}–${l}${p ? `–${p}` : ''}`;
@@ -3595,15 +3607,15 @@ function renderAccuracyBadges({ td, yd, wk, mo, l30, daily }) {
   const mktLine = (name, m) => m.w + m.l + m.p
     ? `<div class="rb-sub rb-mkt">${name} ${rec(m)}${m.clvN ? ` · CLV <b class="${m.clv > 0 ? 'good' : m.clv < 0 ? 'bad' : ''}">${clvTxt(m)}</b>` : ''}</div>` : '';
   const lp = pct(wk.lean);
-  const per = _recPeriod === 'l30' ? l30 : mo;
-  const perLbl = _recPeriod === 'l30' ? 'Last 30 days' : new Date().toLocaleDateString([], { month: 'long' });
+  const per = _recPeriod === 'l30' ? l30 : _recPeriod === 'season' ? season : mo;
+  const perLbl = _recPeriod === 'l30' ? 'Last 30 days' : _recPeriod === 'season' ? 'Season' : new Date().toLocaleDateString([], { month: 'long' });
   el.innerHTML = `
     <div class="rb-stat" title="${tip('Last 7 days', wk)}"><div class="rb-eyebrow">Takes this week</div>
       <div class="rb-stat-row"><div><div class="rb-num">${rec(wk.take)}${pctEm(wk.take)}</div><div class="rb-sub">Leans ${rec(wk.lean)}${lp == null ? '' : ` · ${lp}%`}</div></div>${recordSpark(daily)}</div></div>
     <div class="rb-stat" title="${tip('Today', td)}"><div class="rb-eyebrow">Today</div><div class="rb-num">${rec(td.take)}</div><div class="rb-sub">Yesterday ${rec(yd.take)}</div></div>
     <div class="rb-stat" title="${tip(perLbl, per)}"><div class="rb-eyebrow rb-seg" role="group" aria-label="Record period">
-        <button aria-pressed="${_recPeriod === 'mo'}" onclick="setRecPeriod('mo')">This month</button><button aria-pressed="${_recPeriod === 'l30'}" onclick="setRecPeriod('l30')">Last 30</button></div>
-      <div class="rb-num">${rec(per.take)}${pctEm(per.take)}</div><div class="rb-sub">Leans ${rec(per.lean)}</div>${early(per.earlyTake) ? `<div class="rb-sub">Early-season takes ${rec(per.earlyTake)}</div>` : ''}${mktLine('Spreads', per.spread)}${mktLine('Totals', per.total)}</div>`;
+        <button aria-pressed="${_recPeriod === 'mo'}" onclick="setRecPeriod('mo')">This month</button><button aria-pressed="${_recPeriod === 'l30'}" onclick="setRecPeriod('l30')">Last 30</button><button aria-pressed="${_recPeriod === 'season'}" onclick="setRecPeriod('season')">Season</button></div>
+      <div class="rb-num">${rec(per.take)}${pctEm(per.take)}</div><div class="rb-sub">Leans ${rec(per.lean)}</div>${early(per.earlyTake) ? `<div class="rb-sub">Early-season takes ${rec(per.earlyTake)}</div>` : ''}${mktLine('Spreads', per.spread)}${mktLine('Totals', per.total)}${excludedNote() ? `<div class="rb-sub" title="${esc((cfg.recordExclude || []).map(r => r.why).join('; '))}">Excludes ${esc(excludedNote())} (stale ratings)</div>` : ''}</div>`;
 }
 
 // Running Takes net (wins − losses) over the last 30 days
@@ -3663,6 +3675,7 @@ function toggleHow(e) {
     <div><b>Take</b><p>The model's spread is ${cfg.spreadTake}+ points from the market, or its total is ${cfg.totalTake}+ away. Takes make up the record.</p></div>
     <div><b>Lean</b><p>A gap of ${cfg.spreadLean}+ on the spread or ${cfg.totalLean}+ on the total. Tracked separately, shown under the Takes record.</p></div>
     <div><b>Record</b><p>Picks post from 9am ET and are graded at the line they were posted at. Pushes don't count as wins or losses. Spreads and Totals lines count takes and leans together.</p></div>
+    ${excludedNote() ? `<div><b>Left out</b><p>${esc(excludedNote())}: ${esc((cfg.recordExclude || []).map(r => r.why).join('; '))}. Those days' picks still show on their dates but don't count toward any record.</p></div>` : ''}
     <div><b>CLV</b><p>Closing-line value: on average, how many points the line moved our way between posting and tip-off. Positive means the market moved toward our pick, a sign the model is finding real value even when results run cold.</p></div>`;
   pop.hidden = false;
   document.getElementById('rb-how-btn').setAttribute('aria-expanded', 'true');
