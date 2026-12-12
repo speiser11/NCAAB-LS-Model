@@ -217,6 +217,32 @@ function buildLotto(entries, nowMs) {
            decimal: Math.round(dec * 1000) / 1000, odds: toAmerican(dec), result: null };
 }
 
+// ── Ludicrous parlay ───────────────────────────────────────────
+// Every posted take on a game not yet tipped, one leg per game (the spread take
+// if a game has both; books won't parlay two bets from one game), at least
+// LUDICROUS_MIN, at most LUDICROUS_MAX (a common sportsbook leg limit).
+// ncaab-ludicrous-YYYY-MM-DD.json; graded and recorded on its own.
+const LUDICROUS_MIN = 3, LUDICROUS_MAX = 25;
+function buildLudicrous(entries, nowMs) {
+  const chosen = [];
+  for (const e of entries) {
+    if (!e.commence || new Date(e.commence).getTime() <= nowMs) continue;
+    const takes = (e.picks || []).filter(p => p.posted_at && p.tier === 'take');
+    const p = takes.find(x => x.market === 'spread') || takes[0];
+    if (p) chosen.push({ e, p });
+  }
+  chosen.sort((a, b) => b.p.edge - a.p.edge);
+  if (chosen.length < LUDICROUS_MIN) return null;
+  const legs = chosen.slice(0, LUDICROUS_MAX).map(({ e, p }) => ({
+    game_id: e.game_id, game: e.game, commence: e.commence,
+    market: p.market, tier: p.tier, side: p.side, sideIsHome: p.sideIsHome ?? null,
+    line: p.line, price: p.price ?? -110, edge: p.edge, label: pickLabel(p),
+  }));
+  const dec = legs.reduce((d, l) => d * toDecimal(l.price), 1);
+  return { kind: 'ludicrous', built_at: new Date(nowMs).toISOString(), legs,
+           decimal: Math.round(dec * 1000) / 1000, odds: toAmerican(dec), result: null };
+}
+
 async function notifyParlay(parlay) {
   const topic = process.env.NTFY_TOPIC;
   if (!topic) return;
@@ -226,9 +252,9 @@ async function notifyParlay(parlay) {
   try {
     const r = await fetch(`https://ntfy.sh/${encodeURIComponent(topic)}`, {
       method: 'POST', body,
-      headers: { Title: `TrueLine: ${parlay.kind === 'lotto' ? 'Lotto parlay' : 'Parlay of the day'} (${parlay.legs.length} legs, ${fmt(parlay.odds)})`,
-                 Tags: parlay.kind === 'lotto' ? 'tickets' : 'slot_machine', Priority: 'default',
-                 Click: `https://truelinels.net/#${parlay.kind === 'lotto' ? 'lotto' : 'parlay'}` },
+      headers: { Title: `TrueLine: ${{ lotto: 'Lotto parlay', ludicrous: 'LUDICROUS parlay' }[parlay.kind] || 'Parlay of the day'} (${parlay.legs.length} legs, ${fmt(parlay.odds)})`,
+                 Tags: { lotto: 'tickets', ludicrous: 'rocket' }[parlay.kind] || 'slot_machine', Priority: 'default',
+                 Click: `https://truelinels.net/#${parlay.kind || 'parlay'}` },
     });
     console.log(`Parlay notification: HTTP ${r.status}`);
   } catch (e) {
@@ -322,7 +348,8 @@ async function main() {
 async function parlayStep(isoDate, entries, now, open) {
   if (!open) return;
   for (const [file, build, min] of [[`ncaab-parlay-${isoDate}.json`, buildParlay, PARLAY_MIN],
-                                     [`ncaab-lotto-${isoDate}.json`, buildLotto, LOTTO_MIN]]) {
+                                     [`ncaab-lotto-${isoDate}.json`, buildLotto, LOTTO_MIN],
+                                     [`ncaab-ludicrous-${isoDate}.json`, buildLudicrous, LUDICROUS_MIN]]) {
     try {
       if (await gistFetch(file)) continue;                     // already built: locked
       const parlay = build(entries, now);
@@ -337,7 +364,7 @@ async function parlayStep(isoDate, entries, now, open) {
   }
 }
 
-module.exports = { picksFor, postPicks, buildParlay, buildLotto };
+module.exports = { picksFor, postPicks, buildParlay, buildLotto, buildLudicrous };
 
 if (require.main === module) {
   main().catch(e => { console.error(`ERROR: ${e.message}`); process.exit(1); });

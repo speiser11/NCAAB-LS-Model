@@ -3327,7 +3327,7 @@ function renderTopPicks(games) {
   const short = (key, full) => displayName(key, full);
   bar.style.display = '';
   bar.innerHTML = `
-    <div class="picks-header"><span class="top-picks-title" id="picks-title">Top plays</span><span class="picks-hd-btns">${ncaabParlay ? `<button class="picks-view-all" onclick="showNCAABParlay()">🎰 Parlay ${ncaabParlay.odds > 0 ? '+' : ''}${ncaabParlay.odds}</button>` : ''}${ncaabLotto ? `<button class="picks-view-all" onclick="showNCAABParlay('lotto')">🎟️ Lotto +${ncaabLotto.odds.toLocaleString()}</button>` : ''}<button class="picks-view-all" onclick="showNCAABPicks()">View all ›</button></span></div>
+    <div class="picks-header"><span class="top-picks-title" id="picks-title">Top plays</span><span class="picks-hd-btns">${ncaabParlay ? `<button class="picks-view-all" onclick="showNCAABParlay()">🎰 Parlay ${ncaabParlay.odds > 0 ? '+' : ''}${ncaabParlay.odds}</button>` : ''}${ncaabLotto ? `<button class="picks-view-all" onclick="showNCAABParlay('lotto')">🎟️ Lotto +${ncaabLotto.odds.toLocaleString()}</button>` : ''}${ncaabLudicrous ? `<button class="picks-view-all" onclick="showNCAABParlay('ludicrous')">🚀 Ludicrous +${ncaabLudicrous.odds.toLocaleString()}</button>` : ''}<button class="picks-view-all" onclick="showNCAABPicks()">View all ›</button></span></div>
     <div class="picks-row">${picks.map(({ g, c }) => `
       <button class="pick-card ${c.tier}" onclick="scrollToGame('${g.id}')">
         <div class="pick-top"><span class="gc-pill ${c.tier}">${c.tier}</span><span class="pick-edge">${c.edge.toFixed(1)}</span></div>
@@ -3366,10 +3366,12 @@ async function fetchNCAABLog(isoDate, todayIso) {
 async function loadSavedPicks(isoDate) {
   const n = new Date();
   const todayIso = `${n.getFullYear()}-${String(n.getMonth()+1).padStart(2,'0')}-${String(n.getDate()).padStart(2,'0')}`;
-  const [log, parlay, lotto] = await Promise.all([fetchNCAABLog(isoDate, todayIso), fetchParlay(isoDate), fetchParlay(isoDate, 'lotto')]);
+  const [log, parlay, lotto, ludicrous] = await Promise.all([fetchNCAABLog(isoDate, todayIso), fetchParlay(isoDate),
+    fetchParlay(isoDate, 'lotto'), fetchParlay(isoDate, 'ludicrous')]);
   savedPicks = Object.fromEntries(log.map(e => [e.game_id, e]));
   ncaabParlay = parlay;
   ncaabLotto = lotto;
+  ncaabLudicrous = ludicrous;
 }
 
 // ── Parlay of the day ─────────────────────────────────────
@@ -3378,10 +3380,12 @@ async function loadSavedPicks(isoDate) {
 // per game. Graded by fill_ncaab_results.py. ncaab-parlay-YYYY-MM-DD.json.
 // The lotto parlay (ncaab-lotto-…, 6-10 legs, +10000 or longer) works the same way
 // and keeps its own record; kind = 'parlay' | 'lotto'.
-let ncaabParlay = null, ncaabLotto = null;
+// The ludicrous parlay (ncaab-ludicrous-…) is every posted take, one per game.
+let ncaabParlay = null, ncaabLotto = null, ncaabLudicrous = null;
 const _parlayCache = {};
 const PARLAY_KINDS = { parlay: { file: 'ncaab-parlay', title: '🎰 Parlay of the Day', btn: '🎰 Parlay' },
-                       lotto:  { file: 'ncaab-lotto',  title: '🎟️ Lotto Parlay',     btn: '🎟️ Lotto' } };
+                       lotto:  { file: 'ncaab-lotto',  title: '🎟️ Lotto Parlay',     btn: '🎟️ Lotto' },
+                       ludicrous: { file: 'ncaab-ludicrous', title: '🚀 LUDICROUS Parlay', btn: '🚀 Ludicrous' } };
 async function fetchParlay(isoDate, kind = 'parlay') {
   const key = `${kind}:${isoDate}`;
   if (_parlayCache[key] !== undefined) return _parlayCache[key];
@@ -3408,11 +3412,12 @@ async function parlayRecord(kind = 'parlay') {
 
 let _parlayKind = 'parlay';
 function showNCAABParlay(kind = 'parlay') {
-  const p = kind === 'lotto' ? ncaabLotto : ncaabParlay, body = document.getElementById('ncaab-parlay-body');
+  const p = { lotto: ncaabLotto, ludicrous: ncaabLudicrous }[kind] || ncaabParlay, body = document.getElementById('ncaab-parlay-body');
   if (!p || !body) return;
   _parlayKind = kind;
   document.getElementById('ncaab-parlay-title').textContent = PARLAY_KINDS[kind].title;
-  const fmt = n => (n > 0 ? '+' : '') + n;
+  const fmt = n => (n > 0 ? '+' : '') + n.toLocaleString();
+  const usd = n => '$' + n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const time = iso => new Date(iso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
   const rows = p.legs.map(leg => {
     const g = (_ncaabGames || []).find(x => x.id === leg.game_id);
@@ -3433,20 +3438,22 @@ function showNCAABParlay(kind = 'parlay') {
     </div>`;
   }).join('');
   const r = p.result;
-  const res = r ? `<span class="np-pill ${r.outcome}">${{ win: 'Won', loss: 'Lost', push: 'Push' }[r.outcome]}${r.outcome === 'win' ? ` · $10 → $${(10 * r.decimal).toFixed(2)}` : ''}</span>` : '';
+  const res = r ? `<span class="np-pill ${r.outcome}">${{ win: 'Won', loss: 'Lost', push: 'Push' }[r.outcome]}${r.outcome === 'win' ? ` · $10 → ${usd(10 * r.decimal)}` : ''}</span>` : '';
   body.innerHTML = `<div class="parlay-sum">
       <div><b>${p.legs.length} legs · ${fmt(p.odds)}</b> ${res}</div>
-      <div class="parlay-sub">$10 pays $${(10 * p.decimal).toFixed(2)} · locked at ${time(p.built_at)} with each leg's posted odds</div>
+      <div class="parlay-sub">$10 pays ${usd(10 * p.decimal)} · locked at ${time(p.built_at)} with each leg's posted odds</div>
       <div class="parlay-sub" id="parlay-record">Season record: loading…</div>
       ${parlayBookLinks(p)}
     </div>${rows}
-    <div class="mlb-legend-note">${kind === 'lotto'
+    <div class="mlb-legend-note">${kind === 'ludicrous'
+      ? `Every take posted by the time it's built, on games that hadn't tipped, one leg per game (the spread if a game had both). It exists because it's funny. Ten legs that each win 55% of the time all win about 1 time in 400.`
+      : kind === 'lotto'
       ? `A long shot: posted picks added in order (spread takes, spread leans, total takes, total leans; biggest gap first) until it pays +10000 or more with at least 6 legs, up to 10. One leg per game. Eight legs that each win 55% of the time all win under 1% of the time, so treat it as a lottery ticket.`
       : `Built from the day's posted picks: spread takes first, then spread leans, total takes only to reach 4 legs. One leg per game, up to 6. A pushed leg drops out; any loss loses the parlay. Parlays multiply the edge and the variance: five legs that each win 57% of the time all win about 6% of the time.`}</div>`;
   document.getElementById('ncaab-parlay-overlay').classList.add('open');
   parlayRecord(kind).then(({ w, l, p: pu, units }) => {
     const el = document.getElementById('parlay-record');
-    if (el && _parlayKind === kind) el.textContent = w + l + pu ? `Season record: ${w}–${l}${pu ? `–${pu}` : ''} · ${units >= 0 ? '+' : '−'}${Math.abs(units).toFixed(1)} units (1 unit a parlay)` : `Season record: first ${kind === 'lotto' ? 'lotto' : 'parlay'} pending`;
+    if (el && _parlayKind === kind) el.textContent = w + l + pu ? `Season record: ${w}–${l}${pu ? `–${pu}` : ''} · ${units >= 0 ? '+' : '−'}${Math.abs(units).toFixed(1)} units (1 unit a parlay)` : `Season record: first ${kind === 'parlay' ? 'parlay' : kind} pending`;
   }).catch(() => {});
 }
 // "Open parlay in…": one link per book that loads every open leg, combining the
@@ -3495,7 +3502,7 @@ function parlayBookLinks(p) {
 
 function closeNCAABParlay() {
   document.getElementById('ncaab-parlay-overlay')?.classList.remove('open');
-  if (location.hash === '#parlay' || location.hash === '#lotto') history.replaceState(null, '', location.pathname + location.search);
+  if (['#parlay', '#lotto', '#ludicrous'].includes(location.hash)) history.replaceState(null, '', location.pathname + location.search);
 }
 
 // { take, lean, earlyTake } as {w,l,p} over every graded pick in the given logs.
@@ -4772,6 +4779,7 @@ async function refresh() {
     render(assembleGames());
     if (location.hash === '#parlay' && ncaabParlay) showNCAABParlay();
     if (location.hash === '#lotto' && ncaabLotto) showNCAABParlay('lotto');
+    if (location.hash === '#ludicrous' && ncaabLudicrous) showNCAABParlay('ludicrous');
     const updated = 'Updated ' + new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
     document.getElementById('menu-updated').textContent = updated;
     document.getElementById('sn-updated').textContent = updated;
