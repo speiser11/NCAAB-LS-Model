@@ -6,7 +6,7 @@ that was logged with it: outcome = 'win' | 'loss' | 'push'.
 
 Games are matched by ESPN event id, so there is no team-name matching here.
 
-Also grades that day's parlay and lotto parlay (ncaab-parlay-/ncaab-lotto-YYYY-MM-DD.json) once all their legs are in.
+Also grades that day's parlay, lotto and ludicrous parlays (ncaab-parlay-/-lotto-/-ludicrous-YYYY-MM-DD.json) once all their legs are in.
 
 Set BACKFILL_DAYS=N to also process the N-1 days before DATE, so a gap in
 results heals itself on the next run.
@@ -90,8 +90,8 @@ def decimal_odds(price):
     return 1 + 100 / abs(price) if price < 0 else 1 + price / 100
 
 def grade_parlay(date_str, log):
-    """Grades the day's parlay and lotto parlay, each in its own file."""
-    return all([grade_parlay_file(f'{kind}-{date_str}.json', date_str, log) for kind in ('ncaab-parlay', 'ncaab-lotto')])
+    """Grades the day's parlay, lotto and ludicrous parlays, each in its own file."""
+    return all([grade_parlay_file(f'{kind}-{date_str}.json', date_str, log) for kind in ('ncaab-parlay', 'ncaab-lotto', 'ncaab-ludicrous')])
 
 def grade_parlay_file(filename, date_str, log):
     """Grades one parlay file (built by log_ncaab_predictions.js) once every leg's
